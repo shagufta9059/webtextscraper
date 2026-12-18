@@ -501,3 +501,64 @@ footer {
 }
 
 }
+
+/* Small functional additions; keep the existing design. */
+.html-fallback {
+  margin: 15px auto 0;
+  max-width: 750px;
+  color: #697188;
+  font-size: 14px;
+  text-align: center;
+}
+.html-fallback summary {
+  cursor: pointer;
+  color: #155bc8;
+}
+.html-fallback p {
+  line-height: 1.6;
+}
+.html-fallback input[type="file"] {
+  max-width: 100%;
+  font-size: 14px;
+}
+.cancel-btn {
+  margin-top: 12px;
+  background: white;
+  color: #155bc8;
+  border: 1px solid #dbe5f3;
+  border-radius: 999px;
+  padding: 7px 18px;
+  font-size: 13px;
+}
+.text-content .result-notice {
+  font-size: 13px;
+  color: #865400;
+}
+.result-body:has(.empty-state) {
+  min-height: 200px;
+  height: auto;
+}
+
+.recovery-panel {
+  margin: 12px auto 0;
+  max-width: 750px;
+  text-align: center;
+}
+.recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 10px 18px;
+  font-size: 14px;
+}
+.recovery-actions .cancel-btn {
+  margin: 0;
+}
+.recovery-actions a {
+  color: #155bc8;
+  text-decoration: none;
+}
+.recovery-actions a:hover {
+  text-decoration: underline;
+}

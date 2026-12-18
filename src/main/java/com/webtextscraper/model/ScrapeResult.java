@@ -11,4 +11,5 @@ public class ScrapeResult {
     private String url;
     private String title;
     private String text;
+    private boolean truncated;
 }

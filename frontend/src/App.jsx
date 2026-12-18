@@ -1,15 +1,20 @@
 
 import { useState, useRef, useEffect } from "react";
 import "./App.css";
+import { probeBackend, waitForBackend, requestExtraction, recoveryActions, scrapePath } from "./extractionApi.js";
 
-const REQUEST_TIMEOUT = 60000;
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+const MAX_FILE_BYTES = 4_000_000;
 
 function App() {
   const [url, setUrl] = useState("");
   const [result, setResult] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [phase, setPhase] = useState("");
+  const loading = phase !== "";
   const [error, setError] = useState("");
+  const [failure, setFailure] = useState(null);
+  const [slowRequest, setSlowRequest] = useState(false);
+  const recovery = recoveryActions(failure);
   const [copied, setCopied] = useState(false);
 
   const inputRef = useRef(null);
@@ -17,94 +22,90 @@ function App() {
   const copyTimerRef = useRef(null);
 
   useEffect(() => {
-    fetch(`${API_BASE_URL}/api/health`)
-      .catch(() => {});
-
+    const warmup = new AbortController();
+    // A single best-effort wake-up when a real visitor opens the frontend.
+    probeBackend(API_BASE_URL, warmup.signal, 90_000).catch(() => {});
     return () => {
+      warmup.abort();
       requestRef.current?.abort();
       clearTimeout(copyTimerRef.current);
     };
   }, []);
 
-  async function extractText(event) {
+  async function runExtraction(path, options, context = {}) {
+    if (requestRef.current) return;
+    const controller = new AbortController();
+    requestRef.current = controller;
+    setPhase("starting");
+    setSlowRequest(Boolean(context.slow));
+    setFailure(null);
+    setError("");
+    setResult(null);
+    clearTimeout(copyTimerRef.current);
+    setCopied(false);
+
+    try {
+      await waitForBackend(API_BASE_URL, controller.signal);
+      controller.signal.throwIfAborted();
+      setPhase("extracting");
+      const data = await requestExtraction(API_BASE_URL, path, options, controller.signal);
+      controller.signal.throwIfAborted();
+      setResult(data);
+    } catch (err) {
+      if (controller.signal.aborted) {
+        setError("Request cancelled.");
+      } else {
+        setError(err.message || "Something went wrong.");
+        setFailure({ ...context, code: err.code });
+      }
+    } finally {
+      if (requestRef.current === controller) {
+        requestRef.current = null;
+        setPhase("");
+      }
+    }
+  }
+
+  function extractText(event) {
     event.preventDefault();
-
-    if (loading) return;
-
-    const websiteUrl = url.trim();
-
-    if (!websiteUrl) {
+    if (requestRef.current) return;
+    const raw = url.trim();
+    if (!raw) {
       setError("Please enter a website URL.");
       return;
     }
-
-    const controller = new AbortController();
-    requestRef.current = controller;
-
-    setLoading(true);
-    setError("");
-    setResult(null);
-    setCopied(false);
-
-    const timeoutId = setTimeout(() => {
-      controller.abort(
-        new DOMException(
-          "Website extraction timed out.",
-          "TimeoutError"
-        )
-      );
-    }, REQUEST_TIMEOUT);
-
+    const websiteUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
     try {
-      const response = await fetch(`${API_BASE_URL}/api/scrape`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ url: websiteUrl }),
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        let message = "Unable to extract text from this website.";
-
-        try {
-          const errorData = await response.json();
-          message = errorData.error || message;
-        } catch {
-          // Use the default error message.
-        }
-
-        throw new Error(message);
+      const parsed = new URL(websiteUrl);
+      if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
+        throw new Error();
       }
-
-      const data = await response.json();
-
-      if (!data.text || !data.text.trim()) {
-        throw new Error(
-          "No readable text was found on this webpage."
-        );
-      }
-
-      setResult(data);
-
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        err.name === "TimeoutError" ||
-        err.name === "AbortError"
-      ) {
-        setError(
-          "This request took too long. Please try again."
-        );
-      } else {
-        setError(err.message || "Something went wrong.");
-      }
-    } finally {
-      clearTimeout(timeoutId);
-      requestRef.current = null;
-      setLoading(false);
+    } catch {
+      setError("Please enter a valid HTTP or HTTPS website URL.");
+      return;
     }
+    submitUrl(websiteUrl);
+  }
+
+  function submitUrl(websiteUrl, slow = false) {
+    runExtraction(scrapePath(slow), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: websiteUrl }),
+    }, { url: websiteUrl, slow });
+  }
+
+  function extractSavedFile(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || requestRef.current) return;
+    if (!/\.html?$/i.test(file.name) || file.size === 0 || file.size > MAX_FILE_BYTES) {
+      setError("Choose a non-empty .html or .htm file no larger than 4 MB.");
+      return;
+    }
+    const body = new FormData();
+    body.append("file", file);
+    runExtraction("/api/extract-html", { method: "POST", body }, { file: true, url: failure?.url });
   }
 
   async function copyText() {
@@ -235,10 +236,18 @@ function App() {
 
               <input
                 ref={inputRef}
-                type="url"
+                type="text"
+                inputMode="url"
+                autoComplete="url"
+                maxLength={2048}
+                disabled={loading}
                 placeholder="Enter website URL (e.g. https://example.com)"
                 value={url}
-                onChange={(event) => setUrl(event.target.value)}
+                onChange={(event) => {
+                  setUrl(event.target.value);
+                  setError("");
+                  setFailure(null);
+                }}
                 required
                 aria-label="Website URL"
               />
@@ -250,7 +259,7 @@ function App() {
               type="submit"
               disabled={loading}
             >
-              {loading ? "Extracting..." : "Extract Text"}
+              {phase === "starting" ? "Connecting..." : loading ? "Extracting..." : "Extract Text"}
               {!loading && <span aria-hidden="true">→</span>}
             </button>
 
@@ -260,6 +269,36 @@ function App() {
             <p className="error-message" role="alert">
               {error}
             </p>
+          )}
+
+          {!loading && (recovery.retry || recovery.upload) && (
+            <div className="recovery-panel">
+              <div className="recovery-actions">
+                {recovery.retry && (
+                  <button className="cancel-btn" type="button" onClick={() => submitUrl(failure.url, true)}>
+                    Retry with more time
+                  </button>
+                )}
+                {failure.url && (
+                  <a href={failure.url} target="_blank" rel="noopener noreferrer">Open original page ↗</a>
+                )}
+              </div>
+              {recovery.upload && (
+                <details className="html-fallback">
+                  <summary>Extract from saved HTML instead</summary>
+                  <p>Open a page you are allowed to read, press Ctrl+S (or Cmd+S), and save it as HTML.
+                    Upload the .html file here (up to 4 MB). We extract its text without visiting the website.
+                    Do not upload private or sensitive pages.</p>
+                  <input
+                    type="file"
+                    accept=".html,.htm,text/html"
+                    aria-label="Choose saved HTML file"
+                    onChange={extractSavedFile}
+                    disabled={loading}
+                  />
+                </details>
+              )}
+            </div>
           )}
 
         </div>
@@ -294,18 +333,23 @@ function App() {
               <div className="empty-state">
                 <div className="spinner" />
 
-                <h3>Extracting your text...</h3>
-
-                <p>
-                  Processing your request (up to 60 seconds).
-                </p>
+                <h3>{phase === "starting" ? "Connecting to the server..." : "Extracting your text..."}</h3>
+                <p>{phase === "starting"
+                  ? "The free server may be asleep. The first request can take about a minute."
+                  : slowRequest
+                    ? "Giving the website more time to respond."
+                    : "Reading and cleaning the webpage. This usually takes a few seconds."}</p>
+                <button className="cancel-btn" type="button" onClick={() => requestRef.current?.abort()}>
+                  Cancel
+                </button>
               </div>
 
             ) : result ? (
 
               <div className="text-content">
                 <h3>{result.title || "Webpage content"}</h3>
-                <p>{result.text || "No readable text found."}</p>
+                {result.truncated && <p className="result-notice">Showing the first 100,000 characters.</p>}
+                <p>{result.text}</p>
               </div>
 
             ) : (
